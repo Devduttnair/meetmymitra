@@ -24,7 +24,12 @@ GitHub: https://github.com/Devduttnair/meetmymitra
 
 - **Production (Vercel):** Vercel Blob store `meetmymitra-db` (region `bom1`,
   Mumbai, private). The env var `BLOB_READ_WRITE_TOKEN` is already set on
-  the Vercel project by the store. No code change needed.
+  the Vercel project by the store. No code change needed. Reads use the
+  Blob SDK `get()` with `useCache: false` (private blobs cannot be read via
+  a public download URL), writes use `put()` with `allowOverwrite: true`.
+  The store only seeds demo data when the document genuinely does not
+  exist — a read error never reseeds, so live data cannot be wiped by a
+  transient failure.
 - **Local dev (no token):** a JSON file, `LOCAL_DB_PATH` or
   `/tmp/meetmymitra-db.json`. Never committed.
 
