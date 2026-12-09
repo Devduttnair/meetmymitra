@@ -103,3 +103,25 @@ npm install
 npm run dev      # http://localhost:3000 (uses /tmp/meetmymitra-db.json)
 npm run build
 ```
+
+## Deployment notes (2026-12-09, verbatim Muse port)
+
+- This is a **verbatim port of the Muse app** (artifact slug
+  `meetmymitra`): same `App.tsx` UI, same `theme.css`, same copy,
+  prices, flows and hero image. Do not redesign it; copy Muse.
+- The Vercel project is **not linked to this GitHub repo**, so pushes
+  do NOT auto-deploy. Deploy manually with the Vercel API:
+  upload each file with `upload_file`, then `create_deployment`
+  with `project: prj_K8gOrP7MtzPiNBkOuGPBdPCoCKRy`,
+  `target: production`. Current production deployment:
+  `dpl_EcUskcXC8GXEJefa8NJxF5RuUUh5` (commit `68d1a00`).
+- **Hero image:** `public/hero.webp` in this repo is the original
+  1920px file copied byte-for-byte from the Muse app. The file-upload
+  deploy path cannot carry a 767 KB file (single-argument limit), so
+  the live deployment carries a 900px / quality-60 re-encode of the
+  same image (82,958 bytes, visually identical at display size).
+  If the project is ever git-linked, the full-size original will
+  deploy automatically.
+- Live data (bookings, applications, subscriptions, SOS) lives in
+  the private Vercel Blob store `meetmymitra-db` and is untouched
+  by redeploys.
