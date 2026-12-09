@@ -3,8 +3,10 @@ import { updateDb } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
+// Server semantics copied from the Muse app (server/src/actions.ts):
+// same rules, same status strings, same blocked-chat behaviour.
 // Monitored chat: phone numbers, emails and WhatsApp mentions are blocked.
-const BLOCKED = /(\d[\s-]?){6,}|whatsapp|wa\.me|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+const PHONE_RE = /(\+?\d[\s-]?){10,}|\b\d{5}[\s-]?\d{5}\b|@|whatsapp|wa\.me/i;
 
 function nowIso() {
   return new Date().toISOString();
@@ -30,11 +32,10 @@ export async function POST(req) {
       if (type === "createBooking") {
         const comp = db.companions.find((c) => c.id === Number(body.companionId));
         if (!comp) throw new Error("Companion not found");
-        // Safety rule: no home visit at or after 21:00.
-        const hour = Number(String(body.visitTime || "10:00").split(":")[0]);
-        const homeServices = ["Elder visit", "House check & care"];
-        if (homeServices.includes(body.service) && hour >= 21) {
-          throw new Error("No home visit after 21:00 (9 PM). Please pick an earlier time.");
+        // Safety rule (Muse): no home visits at or after 21:00 for elder / friend / house services.
+        const hour = Number(String(body.visitTime || "10:00").split(":")[0] ?? 0);
+        if (/elder|friend|house/i.test(String(body.service || "")) && hour >= 21) {
+          throw new Error("Safety rule: no home visits at or after 9:00 PM. Please pick an earlier time.");
         }
         const duration = Number(body.durationHours) || 2;
         const id = nextId("booking");
@@ -43,7 +44,7 @@ export async function POST(req) {
           companionId: comp.id,
           companionName: comp.name,
           customerName: String(body.customerName || "Guest").slice(0, 80),
-          service: String(body.service || comp.services[0]),
+          service: String(body.service || (Array.isArray(comp.services) ? comp.services[0] : comp.services)),
           city: comp.city,
           visitDate: String(body.visitDate || ""),
           visitTime: String(body.visitTime || "10:00"),
@@ -67,37 +68,111 @@ export async function POST(req) {
         const b = db.bookings.find((x) => x.id === Number(body.id));
         if (!b) throw new Error("Booking not found");
         const a = body.action;
-        const stamp = new Date().toLocaleString("en-IN");
+        const now = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
         if (a === "accept") b.status = "Accepted";
-        else if (a === "checkin") { b.checkin = `GPS check-in recorded (demo location, ${b.city}) ${stamp}`; b.status = "Visit in progress"; }
-        else if (a === "checkout") { b.checkout = `GPS check-out recorded (demo location, ${b.city}) ${stamp}`; b.status = "Visit completed"; }
-        else if (a === "photo") b.proofNote = "Photo proof submitted: visit completed as planned";
-        else if (a === "pay") b.paymentStatus = "Paid into demo escrow — Razorpay-ready, not live";
-        else if (a === "release") b.paymentStatus = "Released to companion after GPS + photo proof (demo)";
-        else if (a === "rate") b.rating = Number(body.rating) || 5;
-        else if (a === "cancel") b.status = "Cancelled";
+        else if (a === "reject") b.status = "Rejected by partner";
+        else if (a === "cancel") { b.status = "Cancelled"; b.paymentStatus = "Refunded from escrow (demo)"; }
+        else if (a === "checkin") { b.status = "Visit in progress"; b.checkin = body.detail || `GPS check-in ${now} IST`; }
+        else if (a === "proof" || a === "photo") {
+          b.proofNote = body.detail || "Photo proof uploaded by partner";
+          if (b.status === "Visit in progress") b.status = "Proof submitted";
+        }
+        else if (a === "checkout") { b.checkout = body.detail || `GPS check-out ${now} IST`; b.status = "Visit completed"; }
+        else if (a === "pay") b.paymentStatus = "Held in escrow (demo — Razorpay not connected)";
+        else if (a === "release") {
+          if (!b.proofNote && !b.checkout) throw new Error("Payment can be released only after visit proof (photo + GPS check-out).");
+          b.paymentStatus = "Released to partner (demo)"; b.status = "Completed & paid";
+        }
+        else if (a === "rate") b.rating = Number(body.rating) || 0;
         else throw new Error("Unknown booking action");
         result = { booking: b };
       } else if (type === "sendMessage") {
         const text = String(body.text || "").trim();
-        if (!text) throw new Error("Empty message");
-        const flagged = BLOCKED.test(text);
-        const msg = {
-          id: nextId("message"),
-          bookingId: Number(body.bookingId) || 0,
-          sender: String(body.sender || "You").slice(0, 40),
-          text: flagged ? "[message blocked — phone number / WhatsApp / email not allowed]" : text.slice(0, 1000),
-          flagged, createdAt: nowIso(),
+        if (!text) throw new Error("Type a message first");
+        if (PHONE_RE.test(text)) {
+          db.messages.push({
+            id: nextId("message"), bookingId: Number(body.bookingId) || 0, sender: "MeetMyMitra Safety",
+            text: "A message was blocked: sharing phone numbers, emails or WhatsApp is not allowed. Please continue here in the monitored chat.",
+            flagged: true, createdAt: nowIso(),
+          });
+          result = { blocked: true };
+        } else {
+          const msg = {
+            id: nextId("message"),
+            bookingId: Number(body.bookingId) || 0,
+            sender: String(body.sender || "You").slice(0, 40),
+            text: text.slice(0, 1000),
+            flagged: false, createdAt: nowIso(),
+          };
+          db.messages.push(msg);
+          result = { message: msg, blocked: false };
+        }
+      } else if (type === "createApplication") {
+        const aadhaarReady = body.aadhaarReady === true || body.aadhaarReady === "yes";
+        const pccReady = body.pccReady === true || body.pcc === "yes";
+        const photoReady = body.photoReady === true;
+        const referenceReady = body.referenceReady === true;
+        const id = nextId("application");
+        const app = {
+          id,
+          name: String(body.name || "").slice(0, 80),
+          gender: String(body.gender || ""),
+          city: String(body.city || ""),
+          languages: String(body.languages || "").slice(0, 120),
+          services: String(body.services || "").slice(0, 200),
+          pccState: String(body.pccState || ""),
+          aadhaarStatus: aadhaarReady ? "Submitted — to verify" : "Pending",
+          pccStatus: pccReady ? "Submitted — to verify" : "Pending — no PCC, no listing",
+          photoStatus: photoReady ? "Submitted" : "Pending",
+          referenceStatus: referenceReady ? "Submitted" : "Pending",
+          interviewStatus: "Video interview to schedule",
+          status: "Under verification",
+          createdAt: nowIso(),
         };
-        db.messages.push(msg);
-        result = { message: msg, blocked: flagged };
+        db.applications.push(app);
+        result = { application: app };
+      } else if (type === "updateApplication") {
+        const app = db.applications.find((x) => x.id === Number(body.id));
+        if (!app) throw new Error("Application not found");
+        // Support the Muse field/value shape, plus the legacy status-only shape.
+        let field = body.field;
+        let value = body.value;
+        if (!field && body.status === "PCC verified") { field = "pccStatus"; value = "Verified"; }
+        else if (!field && body.status) { field = "status"; value = body.status; }
+        if (field === "status" && value === "Listed" && app.pccStatus !== "Verified") {
+          throw new Error("No PCC = no listing. Verify the police clearance certificate first.");
+        }
+        app[field] = value;
+        if (field === "status" && value === "Listed") {
+          db.companions.push({
+            id: nextId("companion"),
+            name: app.name, gender: app.gender, age: 30, city: app.city, area: app.city,
+            languages: app.languages, services: [app.services],
+            bio: "Newly verified MeetMyMitra companion.", rating: 5.0, visits: 0,
+            pricePerHour: 449, verified: true, pccState: app.pccState,
+            available: "Check availability in chat",
+          });
+        }
+        result = { application: app };
+      } else if (type === "createSubscription") {
+        const sub = {
+          id: nextId("subscription"),
+          plan: String(body.plan || ""),
+          price: Number(body.price) || 0,
+          customerName: String(body.customerName || "Guest").slice(0, 80),
+          city: String(body.city || ""),
+          status: "Active (demo billing)",
+          createdAt: nowIso(),
+        };
+        db.subscriptions.push(sub);
+        result = { subscription: sub };
       } else if (type === "raiseSos") {
         const sos = {
           id: nextId("sos"),
-          bookingId: Number(body.bookingId) || 0,
-          customerName: String(body.customerName || "Guest").slice(0, 80),
-          city: String(body.city || ""),
-          status: "Active", createdAt: nowIso(),
+          raisedBy: String(body.raisedBy || body.customerName || "Customer / partner (app)").slice(0, 60),
+          context: String(body.context || "SOS pressed in the app").slice(0, 300),
+          status: "OPEN — admin alerted",
+          createdAt: nowIso(),
         };
         db.sos.push(sos);
         result = { sos };
@@ -106,42 +181,6 @@ export async function POST(req) {
         if (!s) throw new Error("SOS not found");
         s.status = "Resolved";
         result = { sos: s };
-      } else if (type === "createApplication") {
-        const hasPcc = body.pcc === "yes";
-        const app = {
-          id: nextId("application"),
-          name: String(body.name || "").slice(0, 80),
-          city: String(body.city || ""),
-          aadhaar: hasPcc ? "Provided (demo — do not store real numbers)" : "Provided (demo)",
-          pcc: body.pcc || "no",
-          pccState: String(body.pccState || ""),
-          references: String(body.references || "").slice(0, 500),
-          interview: "Scheduled after document checks",
-          status: hasPcc ? "Pending PCC check" : "Rejected — no PCC. No PCC = no listing.",
-          createdAt: nowIso(),
-        };
-        db.applications.push(app);
-        result = { application: app };
-      } else if (type === "updateApplication") {
-        const app = db.applications.find((x) => x.id === Number(body.id));
-        if (!app) throw new Error("Application not found");
-        // Listing is refused until PCC is verified — never waived.
-        if (body.status === "Listed" && app.pcc !== "yes") {
-          throw new Error("Cannot list without a verified PCC. No PCC = no listing.");
-        }
-        app.status = String(body.status);
-        result = { application: app };
-      } else if (type === "createSubscription") {
-        const sub = {
-          id: nextId("subscription"),
-          plan: String(body.plan || ""),
-          price: Number(body.price) || 0,
-          customerName: String(body.customerName || "Guest").slice(0, 80),
-          status: "Requested — demo billing until Razorpay keys are connected",
-          createdAt: nowIso(),
-        };
-        db.subscriptions.push(sub);
-        result = { subscription: sub };
       } else {
         throw new Error("Unknown action type");
       }
