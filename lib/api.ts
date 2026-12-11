@@ -161,7 +161,7 @@ export const api = {
     await postAction("resolveSos", args);
     return { ok: true };
   },
-  async auth(type: "login"|"signup"|"logout", args: Record<string, unknown> = {}): Promise<any> {
+  async auth(type: "login"|"signup"|"logout"|"requestEmailOtp"|"verifyEmailOtp", args: Record<string, unknown> = {}): Promise<any> {
     const r = await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ type, ...args }) });
     const j = await r.json();

@@ -85,24 +85,58 @@ const DEMO = [
 ];
 
 export function AuthPanel({ me, refresh, setNotice, go }: { me: User | null; refresh: () => void; setNotice: (s: string) => void; go: (v: any) => void }) {
-  const [mode, setMode] = useState<"login" | "signup">("login");
+  // Email OTP is the primary login (cheaper than SMS — free tiers exist).
+  // Password/PIN stays as backup; demo one-tap logins still work.
+  const [mode, setMode] = useState<"otp" | "login" | "signup">("otp");
   const [f, setF] = useState({ name: "", identifier: "", email: "", phone: "", password: "", role: "user", referralCode: "" });
+  const [otp, setOtp] = useState({ sent: false, code: "", demoCode: "", message: "", cooldown: 0 });
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     const ref = new URLSearchParams(window.location.search).get("ref");
-    if (ref) { setF((x) => ({ ...x, referralCode: ref.toUpperCase() })); setMode("signup"); }
+    if (ref) { setF((x) => ({ ...x, referralCode: ref.toUpperCase() })); setMode("otp"); }
   }, []);
+  useEffect(() => {
+    if (!otp.cooldown) return;
+    const t = setTimeout(() => setOtp((o) => ({ ...o, cooldown: Math.max(0, o.cooldown - 1) })), 1000);
+    return () => clearTimeout(t);
+  }, [otp.cooldown]);
+  const afterLogin = (j: any) => {
+    refresh();
+    setNotice(`Welcome, ${j.user.name} — logged in as ${j.user.role}. Your referral code: ${j.user.referralCode}`);
+    go(j.user.role === "admin" ? "admin" : j.user.role === "companion" ? "partner" : "bookings");
+  };
   const run = async (type: "login" | "signup" | "logout", args: any = {}) => {
     setBusy(true);
     try {
       const j = await api.auth(type, args);
-      refresh();
-      if (type === "logout") setNotice("Logged out. See you soon ❤️");
-      else {
-        setNotice(`Welcome, ${j.user.name} — logged in as ${j.user.role}. Your referral code: ${j.user.referralCode}`);
-        go(j.user.role === "admin" ? "admin" : j.user.role === "companion" ? "partner" : "bookings");
-      }
+      if (type === "logout") { refresh(); setNotice("Logged out. See you soon ❤️"); }
+      else afterLogin(j);
     } catch (e: any) { setNotice(e.message || "Login failed"); }
+    setBusy(false);
+  };
+  const requestOtp = async () => {
+    setBusy(true);
+    try {
+      const j = await api.auth("requestEmailOtp", {
+        email: f.email, name: f.name, role: f.role, referralCode: f.referralCode, phone: f.phone,
+      });
+      setOtp({ sent: true, code: "", demoCode: j.demo ? String(j.demoCode || "") : "", message: j.message || "", cooldown: 30 });
+      setNotice(j.demo
+        ? "Demo mode: no email provider connected yet — your code is shown below (demo only)."
+        : `Code sent to ${f.email}. Check your inbox (and spam folder).`);
+    } catch (e: any) { setNotice(e.message || "Could not send code"); }
+    setBusy(false);
+  };
+  const verifyOtp = async () => {
+    setBusy(true);
+    try {
+      const j = await api.auth("verifyEmailOtp", {
+        email: f.email, code: otp.code, name: f.name, role: f.role,
+        referralCode: f.referralCode, phone: f.phone,
+      });
+      setOtp({ sent: false, code: "", demoCode: "", message: "", cooldown: 0 });
+      afterLogin(j);
+    } catch (e: any) { setNotice(e.message || "Wrong code"); }
     setBusy(false);
   };
   if (me) return (
@@ -116,40 +150,91 @@ export function AuthPanel({ me, refresh, setNotice, go }: { me: User | null; ref
       </div>
     </div>
   );
+  const tabs = [
+    ["otp", "📧 Email OTP"],
+    ["login", "Password"],
+    ["signup", "Sign up"],
+  ] as const;
   return (
     <section aria-label="Login" className={`${card} mt-6`}>
-      <Badge2><Sparkles size={13} /> Real logins — User · Companion · Admin</Badge2>
-      <h2 className="font-display mt-2 text-2xl font-extrabold">{mode === "login" ? "Log in to MeetMyMitra" : "Create your free account"}</h2>
-      <div className="mt-3 flex gap-2">
-        {(["login", "signup"] as const).map((m) => (
+      <Badge2><Sparkles size={13} /> Email OTP login — User · Companion · Admin</Badge2>
+      <h2 className="font-display mt-2 text-2xl font-extrabold">
+        {mode === "otp" ? "Log in with email OTP" : mode === "login" ? "Log in with password" : "Create your free account"}</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">No password to remember. We email you a 6-digit code — free and safer than SMS OTP.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {tabs.map(([m, label]) => (
           <button key={m} type="button" aria-pressed={mode === m} onClick={() => setMode(m)}
-            className={`rounded-full px-4 py-2 text-sm font-bold ${mode === m ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface2)]"}`}>{m === "login" ? "Log in" : "Sign up"}</button>
+            className={`rounded-full px-4 py-2 text-sm font-bold ${mode === m ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface2)]"}`}>{label}</button>
         ))}
       </div>
-      <form className="mt-4 grid gap-3 sm:grid-cols-2" onSubmit={(e) => {
-        e.preventDefault();
-        if (mode === "login") run("login", { identifier: f.identifier, password: f.password });
-        else run("signup", { name: f.name, email: f.email, phone: f.phone, password: f.password, role: f.role, referralCode: f.referralCode });
-      }}>
-        {mode === "signup" && <>
-          <input aria-label="Your name" className={inputCls} placeholder="Your full name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
-          <select aria-label="Account type" className={inputCls} value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>
+      {mode === "otp" && (
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <input aria-label="Email for OTP" type="email" className={inputCls} placeholder="Your email" value={f.email}
+            onChange={(e) => setF({ ...f, email: e.target.value })} />
+          <input aria-label="Your name (new accounts)" className={inputCls} placeholder="Your name (new accounts only)" value={f.name}
+            onChange={(e) => setF({ ...f, name: e.target.value })} />
+          <select aria-label="Account type (new accounts)" className={inputCls} value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>
             <option value="user">I need a Mitra (User)</option><option value="companion">I am a Mitra partner (Companion)</option>
           </select>
-          <input aria-label="Email" className={inputCls} placeholder="Email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
-          <input aria-label="Phone" className={inputCls} placeholder="10-digit phone" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} />
-          <input aria-label="Referral code" className={inputCls} placeholder="Referral code (optional — get ₹100 benefit)" value={f.referralCode} onChange={(e) => setF({ ...f, referralCode: e.target.value.toUpperCase() })} />
-        </>}
-        {mode === "login" && <input aria-label="Email or phone" className={inputCls} placeholder="Email or 10-digit phone" value={f.identifier} onChange={(e) => setF({ ...f, identifier: e.target.value })} />}
-        <input aria-label="Password" type="password" className={inputCls} placeholder="Password / PIN (min 6)" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
-        <button type="submit" className={btnPrimary} disabled={busy}>{mode === "login" ? "Log in" : "Create account + get referral code"}</button>
-      </form>
+          <input aria-label="Referral code" className={inputCls} placeholder="Referral code (optional — get ₹100 benefit)" value={f.referralCode}
+            onChange={(e) => setF({ ...f, referralCode: e.target.value.toUpperCase() })} />
+          {!otp.sent && (
+            <button type="button" className={btnPrimary} disabled={busy || !f.email.includes("@")} onClick={requestOtp}>
+              Email me a 6-digit code</button>
+          )}
+          {otp.sent && <>
+            {otp.demoCode && (
+              <p className="rounded-2xl bg-[var(--surface2)] px-4 py-3 text-sm font-semibold sm:col-span-2">
+                🧪 <strong>Demo mode</strong> — no email provider connected yet, so no email was sent.
+                Your demo code is <strong className="font-display text-xl tracking-[0.3em]">{otp.demoCode}</strong>
+                <span className="block text-xs font-semibold text-[var(--dim)]">Once Resend is connected (free plan), this code arrives by real email and is never shown on screen.</span>
+              </p>
+            )}
+            {!otp.demoCode && otp.message && (
+              <p className="rounded-2xl bg-[var(--surface2)] px-4 py-3 text-sm font-semibold sm:col-span-2">📧 {otp.message}</p>
+            )}
+            <input aria-label="6-digit email code" inputMode="numeric" autoComplete="one-time-code" maxLength={6}
+              className={`${inputCls} text-center font-display text-2xl font-extrabold tracking-[0.4em]`}
+              placeholder="••••••" value={otp.code}
+              onChange={(e) => setOtp({ ...otp, code: e.target.value.replace(/\D/g, "").slice(0, 6) })} />
+            <button type="button" className={btnPrimary} disabled={busy || otp.code.length !== 6} onClick={verifyOtp}>
+              Verify code &amp; log in</button>
+            <div className="flex flex-wrap gap-2 sm:col-span-2">
+              <button type="button" className={btnSoft} disabled={busy || otp.cooldown > 0} onClick={requestOtp}>
+                {otp.cooldown > 0 ? `Resend code in ${otp.cooldown}s` : "Resend code"}</button>
+              <button type="button" className={btnSoft} disabled={busy}
+                onClick={() => setOtp({ sent: false, code: "", demoCode: "", message: "", cooldown: 0 })}>Use a different email</button>
+            </div>
+            <p className="text-xs text-[var(--dim)] sm:col-span-2">Code expires in 10 minutes. Never share it — MeetMyMitra will never ask for your code on a call or WhatsApp.</p>
+          </>}
+        </div>
+      )}
+      {mode !== "otp" && (
+        <form className="mt-4 grid gap-3 sm:grid-cols-2" onSubmit={(e) => {
+          e.preventDefault();
+          if (mode === "login") run("login", { identifier: f.identifier, password: f.password });
+          else run("signup", { name: f.name, email: f.email, phone: f.phone, password: f.password, role: f.role, referralCode: f.referralCode });
+        }}>
+          {mode === "signup" && <>
+            <input aria-label="Your name" className={inputCls} placeholder="Your full name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+            <select aria-label="Account type" className={inputCls} value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>
+              <option value="user">I need a Mitra (User)</option><option value="companion">I am a Mitra partner (Companion)</option>
+            </select>
+            <input aria-label="Email" className={inputCls} placeholder="Email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
+            <input aria-label="Phone" className={inputCls} placeholder="10-digit phone" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} />
+            <input aria-label="Referral code" className={inputCls} placeholder="Referral code (optional — get ₹100 benefit)" value={f.referralCode} onChange={(e) => setF({ ...f, referralCode: e.target.value.toUpperCase() })} />
+          </>}
+          {mode === "login" && <input aria-label="Email or phone" className={inputCls} placeholder="Email or 10-digit phone" value={f.identifier} onChange={(e) => setF({ ...f, identifier: e.target.value })} />}
+          <input aria-label="Password" type="password" className={inputCls} placeholder="Password / PIN (min 6)" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
+          <button type="submit" className={btnPrimary} disabled={busy}>{mode === "login" ? "Log in" : "Create account + get referral code"}</button>
+        </form>
+      )}
       <p className="mt-4 text-sm font-bold">One-tap demo logins (test every role):</p>
       <div className="mt-2 flex flex-wrap gap-2">
         {DEMO.map((d) => <button key={d.identifier} type="button" className={btnSoft} disabled={busy}
           onClick={() => run("login", { identifier: d.identifier, password: d.password })}>{d.label}</button>)}
       </div>
-      <p className="mt-2 text-xs text-[var(--dim)]">Demo credentials — User: user@demo.in / User@123 · Companion: ananya@demo.in / Mitra@123 · Admin: admin@meetmymitra.in / Admin@123. Change/remove demo accounts before live launch. Real SMS OTP connects later.</p>
+      <p className="mt-2 text-xs text-[var(--dim)]">Demo credentials — User: user@demo.in / User@123 · Companion: ananya@demo.in / Mitra@123 · Admin: admin@meetmymitra.in / Admin@123. Change/remove demo accounts before live launch. Email OTP is the primary login; SMS OTP is not planned (it costs per message).</p>
     </section>
   );
 }

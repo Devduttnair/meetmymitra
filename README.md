@@ -174,8 +174,8 @@ accounts, referrals, payouts, bookings by city).
   Escrow is demo until then — never claim live payments.
 - **Supabase/Postgres:** see migration above; swap `lib/store.js` driver,
   collections map 1:1 to tables.
-- **Real SMS OTP:** add SMS provider keys, replace password login step
-  in `app/api/auth` with OTP verify, flip `features.smsOtp`.
+- **Email OTP (done, v2.1.0):** primary OTP login; see "Email OTP login"
+  section below. SMS OTP is not planned (per-message cost).
 - **Aadhaar/police APIs:** keys + verification calls in
   `createApplication`/`updateApplication`; no-PCC=no-listing already enforced.
 - **Push notifications:** Web Push in `public/sw.js` + VAPID keys;
@@ -184,3 +184,64 @@ accounts, referrals, payouts, bookings by city).
   using the same manifest/icons/API.
 - **Domain:** buy meetmymitra.com after final trademark check, add in
   Vercel Settings → Domains. No rebuild needed.
+
+## Email OTP login (2026-12-11, v2.1.0)
+
+Devdutt's decision: **email OTP, not SMS OTP** — email is cheaper and free
+tiers exist; SMS costs per message. `features.emailOtp: true`,
+`features.smsOtp: false` (not planned) in `lib/config.js`.
+
+How it works (`app/api/auth` types `requestEmailOtp` / `verifyEmailOtp`,
+sender in `lib/email.js`):
+
+- Enter email → 6-digit code → verify → session cookie + role dashboard
+  (User → My bookings, Companion → Partner app, Admin → Admin). Existing
+  accounts keep their role (admin can log in by email OTP; admin accounts
+  are never created through public OTP signup). New emails create a
+  User/Companion account, preserving name, role and referral code from the
+  OTP form. Password/PIN login and one-tap demo logins still work.
+- Code expiry **10 minutes**; stored server-side only as a hash bound to
+  the email (`emailOtps` collection, never exposed by `/api/state`);
+  resend cooldown 30s; max 5 code requests/hour/email; max 5 wrong
+  attempts, then the code is cancelled; a new code invalidates old ones.
+
+### Demo mode vs real email (read this)
+
+- **No provider key set (current live state): DEMO mode.** No email is
+  sent. The code is returned once and shown on screen clearly labelled
+  demo, so the flow is testable. Do NOT claim real emails are sending.
+- **Provider key set: real email.** The code is emailed and is NEVER
+  returned in any API response or shown on screen.
+
+### Free options compared (checked 2026-12-11)
+
+| Provider | Free tier | Catch |
+|---|---|---|
+| **Resend** (wired, recommended) | 3,000 emails/month, max 100/day, 3 domains, no card | `onboarding@resend.dev` sender only delivers to the account owner's email — verify your own domain to email everyone |
+| **Brevo** (also wired) | 300 emails/day (~9,000/month), no card | Sending starts after Brevo approves the account; Brevo branding on free emails |
+| **Firebase Auth** (documented alternative, not wired) | Email/social sign-in free up to 50,000 monthly active users; email-link sign-in only 5/day on free Spark plan | Phone/SMS sign-in is paid (Blaze plan + per-SMS, ~$0.07/SMS to India) — the reason we use email OTP. Adopting Firebase would replace our auth, so it is an alternative, not an add-on |
+| **Amazon SES** (later) | Very cheap at scale (~$0.10/1,000) | Needs AWS account, domain verification, production-access approval, SigV4 signing — not wired |
+
+### Make real emails send (Devdutt, ~10 minutes, free)
+
+1. Create a free account at resend.com (no card for the free plan).
+2. Resend dashboard → API Keys → create a key (starts `re_`).
+3. For testing to your own email only, sender can stay
+   `MeetMyMitra <onboarding@resend.dev>`. To email all users, buy/verify a
+   domain first: Resend → Domains → add `meetmymitra.com` (after the
+   trademark check + purchase) and add the DNS records Resend shows
+   (SPF/DKIM) where the domain is managed. Then sender becomes e.g.
+   `MeetMyMitra <login@meetmymitra.com>`.
+4. Vercel → project `meetmymitra` → Settings → Environment Variables
+   (Production): add `RESEND_API_KEY` = the key, and
+   `EMAIL_FROM` = `MeetMyMitra <login@meetmymitra.com>`
+   (or the onboarding sender while testing).
+5. Redeploy (any deployment picks up new env vars), then request an OTP
+   on the live site: the demo banner disappears and the code arrives by
+   real email. Free limit: 100 codes/day, 3,000/month — upgrade Resend
+   only when real usage crosses that.
+
+Brevo alternative: create free account at brevo.com, get account approved
+for sending, create an API key, set `BREVO_API_KEY` + `EMAIL_FROM` in
+Vercel instead (sender email must be a verified sender/domain in Brevo).
+If both keys are set, Resend is used first.

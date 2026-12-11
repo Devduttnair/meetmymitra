@@ -9,8 +9,8 @@ export async function GET(req) {
   try {
     const db = await getDb();
     const me = sessionUser(db, req);
-    // Never leak password hashes or session tokens.
-    const { users, sessions, ...rest } = db;
+    // Never leak password hashes, session tokens, or email OTP hashes.
+    const { users, sessions, emailOtps, ...rest } = db;
     return NextResponse.json({
       ok: true, driver: driverName(), config: CONFIG, me: publicUser(me),
       users: (users || []).map(publicUser), ...rest,
