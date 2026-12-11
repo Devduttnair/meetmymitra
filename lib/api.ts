@@ -24,9 +24,19 @@ export type Application = {
 export type Subscription = { id: number; plan: string; customerName: string; city: string; price: number; status: string; createdAt: string };
 export type SosEvent = { id: number; raisedBy: string; context: string; status: string; createdAt: string };
 
+export type User = { id: number; name: string; email: string; phone: string; role: "user"|"companion"|"admin";
+  companionId?: number|null; referralCode: string; referralCredit: number; referredBy: string; createdAt: string; demo?: boolean };
+export type Referral = { id: number; code: string; referrerName: string; referrerRole: string; refereeName: string; refereeRole: string; status: string; reward: number; createdAt: string };
+export type AppNotification = { id: number; userId?: number; companionId?: number; audience?: string; title: string; text: string; read: boolean; createdAt: string };
+export type Review = { id: number; bookingId: number; companionId: number; companionName: string; customerName: string; rating: number; text: string; createdAt: string };
+export type Payout = { id: number; companionId: number; companionName: string; bookingId: number; gross: number; commission: number; net: number; status: string; createdAt: string };
 export type State = {
-  companions: Companion[]; bookings: Booking[]; messages: ChatMessage[];
-  applications: Application[]; subscriptions: Subscription[]; sos: SosEvent[];
+  companions: (Companion & { availableNow?: boolean; referralCode?: string })[];
+  bookings: (Booking & { userId?: number|null; review?: string })[]; messages: ChatMessage[];
+  applications: Application[]; subscriptions: (Subscription & { userId?: number|null })[]; sos: SosEvent[];
+  users: User[]; referrals: Referral[]; notifications: AppNotification[];
+  favourites: { userId: number; companionId: number }[]; reviews: Review[]; payouts: Payout[];
+  me: User | null; config: any;
 };
 
 type BookingAction = "accept" | "reject" | "checkin" | "checkout" | "proof" | "pay" | "release" | "rate" | "cancel";
@@ -94,7 +104,10 @@ function normState(raw: any): State {
     status: s.status === "Active" ? "OPEN — admin alerted" : (s.status ?? ""),
     createdAt: s.createdAt ?? "",
   }));
-  return { companions, bookings, messages, applications, subscriptions, sos };
+  return { companions, bookings, messages, applications, subscriptions, sos,
+    users: raw.users || [], referrals: raw.referrals || [], notifications: raw.notifications || [],
+    favourites: raw.favourites || [], reviews: raw.reviews || [], payouts: raw.payouts || [],
+    me: raw.me || null, config: raw.config || null };
 }
 
 export const api = {
@@ -148,4 +161,12 @@ export const api = {
     await postAction("resolveSos", args);
     return { ok: true };
   },
+  async auth(type: "login"|"signup"|"logout", args: Record<string, unknown> = {}): Promise<any> {
+    const r = await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type, ...args }) });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || "Login failed");
+    return j;
+  },
+  async action(type: string, args: Record<string, unknown> = {}): Promise<any> { return postAction(type, args); },
 };

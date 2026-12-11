@@ -125,3 +125,62 @@ npm run build
 - Live data (bookings, applications, subscriptions, SOS) lives in
   the private Vercel Blob store `meetmymitra-db` and is untouched
   by redeploys.
+
+## v2 — Futuristic complete app (2026-12-11)
+
+Same exact Muse design (cream/teal/marigold/coral, Bricolage Grotesque);
+new modules live inside that design. Feature flags + business config:
+`lib/config.js` (commission 20% platform / 80% companion, referral rewards,
+feature toggles). Auth: `lib/auth.js` + `app/api/auth` (scrypt passwords,
+hashed session tokens, httpOnly cookie). UI additions: `app/extra.tsx`.
+
+### Logins (demo accounts — change/remove before live launch)
+- Admin: `admin@meetmymitra.in` / `Admin@123`
+- User: `user@demo.in` / `User@123`
+- Companion (Ananya): `ananya@demo.in` / `Mitra@123`
+- Anyone can sign up as User or Companion (email/phone + password/PIN),
+  with an optional referral code. Role dashboards: User → My bookings,
+  Companion → Partner app, Admin → Admin. Admin actions (verification,
+  SOS resolve) and partner actions (accept/GPS/proof) are enforced
+  server-side; booking ownership is enforced for logged-in users.
+
+### Growth hooks
+- **Worker hook:** earnings calculator (visits × hours × rate, 80% net),
+  ₹500 joining bonus after 5 visits, ₹300 worker-referral bonus,
+  shareable join link + QR + WhatsApp/Telegram share buttons (share only;
+  dealing stays on the website), fast 5-step onboarding, verification
+  status tracker in Join/Admin.
+- **Install hook:** installable PWA (`public/manifest.webmanifest`,
+  `public/sw.js` offline shell, 192/512 icons), in-app Install banner
+  (beforeinstallprompt + iOS/Android instructions), user referral
+  (₹100 first-booking benefit, code/link/QR, tracking in Admin),
+  share buttons everywhere referrals appear.
+
+### Futuristic features enabled
+Smart matching score (city/language/gender/service/rating/live
+availability), live availability toggle, favourites, reviews, visit
+timeline, notifications centre (booking/chat/SOS/payment/referral),
+subscription pause/resume/cancel, companion earnings + payout history
+with commission split, admin growth analytics (revenue, commission,
+accounts, referrals, payouts, bookings by city).
+
+### Architecture / future upgrades
+- API v1: `GET /api/state` (sanitised — never password hashes/sessions),
+  `POST /api/action`, `POST /api/auth`. Collections in the JSON store:
+  companions, bookings, messages, applications, subscriptions, sos,
+  users, sessions, referrals, notifications, favourites, reviews, payouts.
+- **Razorpay live:** add `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET`, wire
+  `pay` to Razorpay Orders + webhook, flip `features.razorpayLive`.
+  Escrow is demo until then — never claim live payments.
+- **Supabase/Postgres:** see migration above; swap `lib/store.js` driver,
+  collections map 1:1 to tables.
+- **Real SMS OTP:** add SMS provider keys, replace password login step
+  in `app/api/auth` with OTP verify, flip `features.smsOtp`.
+- **Aadhaar/police APIs:** keys + verification calls in
+  `createApplication`/`updateApplication`; no-PCC=no-listing already enforced.
+- **Push notifications:** Web Push in `public/sw.js` + VAPID keys;
+  in-app notifications already exist as the fallback.
+- **Native app:** PWA is installable now; wrap with Capacitor/TWA later
+  using the same manifest/icons/API.
+- **Domain:** buy meetmymitra.com after final trademark check, add in
+  Vercel Settings → Domains. No rebuild needed.

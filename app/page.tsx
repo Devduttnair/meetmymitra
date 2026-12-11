@@ -3,9 +3,10 @@ import { useMemo, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 BadgeCheck, CalendarCheck, Camera, Car, ChevronRight, Clapperboard, HeartHandshake,
-Home as HomeIcon, IndianRupee, MapPin, MessageCircle, Pill, ShieldCheck, Siren, Star, UserCheck, Users, Wallet,
+Heart, Home as HomeIcon, IndianRupee, MapPin, MessageCircle, Pill, ShieldCheck, Siren, Star, UserCheck, Users, Wallet,
 } from "lucide-react";
 import { api, type State } from "@/lib/api";
+import { AdminAnalytics, AuthPanel, EarningsCalculator, InstallBanner, NotificationsPanel, ReferralCard, matchScore } from "./extra";
 // Hero image copied byte-for-byte from the Muse app (public/hero.webp).
 const heroImg = "/hero.webp";
 // Field metadata from the Muse app's actionFields macro — no-op here;
@@ -64,7 +65,11 @@ const card = "rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5"
 
 function App() {
   const qc = useQueryClient();
-  const [view, setView] = useState<View>("home");
+  const [view, setView] = useState<View>(() => {
+    if (typeof window === "undefined") return "home";
+    const v = new URLSearchParams(window.location.search).get("view");
+    return (["home","find","bookings","partner","join","admin"].includes(v || "") ? v : "home") as View;
+  });
   const [notice, setNotice] = useState("");
   const [sosOpen, setSosOpen] = useState(false);
   const state = useQuery({ queryKey: ["state"], queryFn: () => api.getState({}) });
@@ -98,7 +103,10 @@ function App() {
               <button key={n.id} type="button" onClick={() => go(n.id)} className={`rounded-full px-3.5 py-2 text-sm font-semibold ${view === n.id ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>{n.label}</button>
             ))}
           </nav>
-          <button type="button" onClick={() => go("find")} className="rounded-full bg-[var(--marigold)] px-4 py-2.5 text-sm font-extrabold text-[#3a2703] md:hidden">Find a Mitra</button>
+          <span className="flex items-center gap-2">
+            {data?.me && <span className="hidden rounded-full bg-[var(--surface2)] px-3 py-2 text-xs font-bold sm:block">{data.me.name.split(" ")[0]} · {data.me.role}</span>}
+            <button type="button" onClick={() => go("find")} className="rounded-full bg-[var(--marigold)] px-4 py-2.5 text-sm font-extrabold text-[#3a2703] md:hidden">Find a Mitra</button>
+          </span>
         </div>
       </header>
 
@@ -192,6 +200,15 @@ function Home({ data, go, setNotice, onErr, refresh }: PageProps) {
         <img src={heroImg} alt="Illustration of an elderly woman sharing tea and chess with her MeetMyMitra companion at home" className="w-full rounded-[2rem] border border-[var(--border)] object-cover" />
       </section>
 
+      <AuthPanel me={data.me} refresh={refresh} setNotice={setNotice} go={go} />
+      <NotificationsPanel data={data} refresh={refresh} />
+      <InstallBanner />
+      <section aria-label="Trust counters" className="grid gap-4 py-6 sm:grid-cols-4">
+        {[[String(data.companions.length), "Verified demo companions"], [String(new Set(data.companions.map(c=>c.city)).size), "Cities across India"],
+          [String(data.bookings.length), "Bookings on the platform"], ["80%", "Companion keeps — 20% platform fee"]].map(([v,l]) => (
+          <div key={l} className={card}><p className="font-display text-3xl font-extrabold">{v}</p><p className="text-sm text-[var(--dim)]">{l}</p></div>))}
+      </section>
+      <ReferralCard me={data.me} kind="user" />
       <section aria-label="Services" className="py-6">
         <h2 className="font-display text-3xl font-extrabold">What your Mitra can do</h2>
         <p className="mt-1 text-[var(--dim)]">Starting in Kerala, serving families across India — Delhi, Mumbai, Bengaluru, Chennai, Hyderabad, Pune, Kolkata and more.</p>
@@ -269,7 +286,7 @@ function Home({ data, go, setNotice, onErr, refresh }: PageProps) {
   );
 }
 
-function CompanionCard({ c, onBook }: { c: Companion; onBook: (c: Companion) => void }) {
+function CompanionCard({ c, onBook, match, fav, onFav, reviews }: { c: any; onBook: (c: Companion) => void; match?: number; fav?: boolean; onFav?: () => void; reviews?: any[] }) {
   return (
     <article className={card}>
       <div className="flex items-start gap-3">
@@ -281,6 +298,8 @@ function CompanionCard({ c, onBook }: { c: Companion; onBook: (c: Companion) => 
             <span className="inline-flex items-center gap-1"><Star size={15} className="text-[var(--marigold)]" fill="currentColor" />{c.rating.toFixed(1)}</span>
             <span className="text-[var(--dim)]">{c.visits} visits</span>
             <Badge tone="teal"><BadgeCheck size={13} /> Verified</Badge><Badge>Demo profile</Badge>
+            {match !== undefined && <Badge tone="gold">✨ {match}% smart match</Badge>}
+            <Badge>{c.availableNow ? "🟢 Available now" : "⚪ Check availability"}</Badge>
           </p>
         </div>
       </div>
@@ -290,8 +309,14 @@ function CompanionCard({ c, onBook }: { c: Companion; onBook: (c: Companion) => 
       <p className="mt-1 text-sm"><strong>Police clearance:</strong> {c.pccState} PCC verified · Aadhaar verified</p>
       <div className="mt-4 flex items-center justify-between gap-3">
         <p className="font-extrabold">{inr(c.pricePerHour)}<span className="text-sm font-semibold text-[var(--dim)]">/hour</span><span className="block text-xs font-semibold text-[var(--dim)]">{c.available}</span></p>
-        <button type="button" className={btnPrimary} onClick={() => onBook(c)}>Book {c.name.split(" ")[0]}</button>
+        <span className="flex items-center gap-2">
+          <button type="button" aria-label={fav ? "Remove favourite" : "Save favourite"} className={btnSoft} onClick={onFav}>
+            <Heart size={18} fill={fav ? "currentColor" : "none"} className={fav ? "text-[var(--coral)]" : ""} /></button>
+          <button type="button" className={btnPrimary} onClick={() => onBook(c)}>Book {c.name.split(" ")[0]}</button>
+        </span>
       </div>
+      {reviews && reviews.length > 0 && <div className="mt-3 grid gap-1">{reviews.slice(0,2).map((r:any)=>(
+        <p key={r.id} className="rounded-xl bg-[var(--surface2)] px-3 py-2 text-sm">⭐ {r.rating}/5 “{r.text}” — {r.customerName}</p>))}</div>}
     </article>
   );
 }
@@ -301,9 +326,12 @@ function Find({ data, go, setNotice, onErr, refresh }: PageProps) {
   const [city, setCity] = useState("All India"); const [gender, setGender] = useState("Any");
   const [service, setService] = useState("All services"); const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Companion | null>(null);
+  const [sort, setSort] = useState("Smart match");
+  const [favOnly, setFavOnly] = useState(false);
   const today = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
-  const [form, setForm] = useState({ customerName: "", service: "Elder visit", visitDate: today, visitTime: "10:00", durationHours: 2, genderPref: "Any", notes: "" });
-  const list = data.companions.filter((c) =>
+  const [form, setForm] = useState({ customerName: data.me?.name || "", service: "Elder visit", visitDate: today, visitTime: "10:00", durationHours: 2, genderPref: "Any", notes: "" });
+  const favIds = new Set(data.favourites.filter(f => data.me && f.userId === data.me.id).map(f => f.companionId));
+  const list = data.companions.filter((c) => (!favOnly || favIds.has(c.id))).filter((c) =>
     (city === "All India" || c.city === city) && (gender === "Any" || c.gender === gender) &&
     (service === "All services" || c.services.toLowerCase().includes(service.split(" ")[0]!.toLowerCase())) &&
     (`${c.name} ${c.city} ${c.languages} ${c.services}`.toLowerCase().includes(query.toLowerCase())));
@@ -328,6 +356,12 @@ function Find({ data, go, setNotice, onErr, refresh }: PageProps) {
         <Field label="Search language or name"><input aria-label="Search companions" className={inputCls} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Malayalam, Hindi…" /></Field>
       </div>
 
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <Field label="Sort by"><select aria-label="Sort companions" className={inputCls} value={sort} onChange={(e)=>setSort(e.target.value)}>
+          <option>Smart match</option><option>Rating</option><option>Price: low to high</option></select></Field>
+        <button type="button" aria-pressed={favOnly} className={favOnly ? btnPrimary : btnSoft} onClick={()=>setFavOnly(!favOnly)}>❤️ My favourites</button>
+        <p className="text-sm font-semibold text-[var(--dim)]">✨ Smart matching scores city, language, gender, service, rating & live availability.</p>
+      </div>
       {selected && (
         <form className={`${card} mt-6 outline-3 outline-[var(--marigold)]`} onSubmit={(e) => { e.preventDefault(); if (!form.customerName.trim()) { setNotice("Please enter your name to book."); return; } book.mutate(); }}>
           <h2 className="font-display text-2xl font-extrabold">Book {selected.name} · {selected.city}</h2>
@@ -349,7 +383,11 @@ function Find({ data, go, setNotice, onErr, refresh }: PageProps) {
       )}
 
       <div className="mt-6 grid gap-4 md:grid-cols-2">
-        {list.map((c) => <CompanionCard key={c.id} c={c} onBook={(comp) => { setSelected(comp); window.scrollTo({ top: 0, behavior: "smooth" }); }} />)}
+        {[...list].sort((a,b)=> sort==="Price: low to high" ? a.pricePerHour-b.pricePerHour : sort==="Rating" ? b.rating-a.rating :
+          matchScore(b,{city,gender,service,query})-matchScore(a,{city,gender,service,query}))
+        .map((c) => <CompanionCard key={c.id} match={matchScore(c,{city,gender,service,query})} fav={favIds.has(c.id)}
+          reviews={data.reviews.filter(r=>r.companionId===c.id)}
+          onFav={async()=>{ try{ await api.action("toggleFavourite",{companionId:c.id}); refresh(); }catch(e){ onErr(e);} }} c={c} onBook={(comp) => { setSelected(comp); window.scrollTo({ top: 0, behavior: "smooth" }); }} />)}
       </div>
       {list.length === 0 && <p className="mt-8 text-center font-semibold text-[var(--dim)]">No Mitra matches those filters yet. Try All India or another service.</p>}
     </div>
@@ -372,9 +410,10 @@ function FlowSteps({ b }: { b: Booking }) {
 
 function Bookings({ data, go, setNotice, onErr, refresh }: PageProps) {
   const [chat, setChat] = useState<Record<number, string>>({});
+  const [review, setReview] = useState<Record<number, string>>({});
   const act = useMutation({
     mutationFn: (a: { id: number; action: "pay" | "release" | "rate" | "cancel"; rating?: number }) =>
-      api.updateBooking({ id: a.id, action: a.action, detail: "", rating: a.rating ?? 0 }),
+      api.updateBooking({ id: a.id, action: a.action, detail: a.action === "rate" ? (review[a.id] || "") : "", rating: a.rating ?? 0 }),
     onSuccess: (_r, a) => { refresh(); setNotice(a.action === "pay" ? "Payment held in escrow (demo — Razorpay not connected, no money moved)." : a.action === "release" ? "Payment released to your Mitra (demo)." : a.action === "rate" ? "Thank you for rating your Mitra." : "Booking cancelled."); },
     onError: onErr,
   });
@@ -387,9 +426,15 @@ function Bookings({ data, go, setNotice, onErr, refresh }: PageProps) {
     <div className="py-8">
       <h1 className="font-display text-3xl font-extrabold md:text-4xl">My bookings</h1>
       <p className="mt-1 text-[var(--dim)]">Book → visit proof (photo + GPS) → pay into escrow → release → rate. Chat is monitored; numbers are never shared.</p>
+      {!data.me && <p className="mt-3 rounded-2xl bg-[var(--surface2)] px-4 py-3 text-sm font-semibold">Tip: log in on Home so your bookings, favourites, notifications and referral credit stay linked to you on every device.</p>}
+      <NotificationsPanel data={data} refresh={refresh} />
       {data.subscriptions.length > 0 && (
         <div className="mt-5 grid gap-3 sm:grid-cols-2">
-          {data.subscriptions.map((s) => <div key={s.id} className={card}><Badge tone="gold">Subscription</Badge><p className="mt-2 font-bold">{s.plan} · {s.customerName}, {s.city}</p><p className="text-sm text-[var(--dim)]">{s.price ? inr(s.price) + "/month" : "Custom quote"} · {s.status}</p></div>)}
+          {data.subscriptions.map((s) => <div key={s.id} className={card}><Badge tone="gold">Subscription</Badge><p className="mt-2 font-bold">{s.plan} · {s.customerName}, {s.city}</p><p className="text-sm text-[var(--dim)]">{s.price ? inr(s.price) + "/month" : "Custom quote"} · {s.status}</p>
+            <div className="mt-3 flex gap-2">
+              <button type="button" className={btnSoft} onClick={async()=>{try{await api.action("updateSubscription",{id:s.id,status:s.status.startsWith("Paused")?"Active (demo billing)":"Paused"});refresh();}catch(e){onErr(e);}}}>{s.status.startsWith("Paused")?"Resume":"Pause"}</button>
+              <button type="button" className={btnSoft} onClick={async()=>{try{await api.action("updateSubscription",{id:s.id,status:"Cancelled"});refresh();setNotice("Subscription cancelled.");}catch(e){onErr(e);}}}>Cancel plan</button>
+            </div></div>)}
         </div>
       )}
       <div className="mt-6 grid gap-5">
@@ -428,6 +473,11 @@ function Bookings({ data, go, setNotice, onErr, refresh }: PageProps) {
                 <button type="button" className={btnSoft} onClick={() => act.mutate({ id: b.id, action: "cancel" })}>Cancel booking</button>
               )}
             </div>
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <input aria-label={`Review for booking ${b.id}`} className={`${inputCls} max-w-md flex-1`} placeholder="Write a review, then tap stars above…"
+                value={review[b.id] ?? b.review ?? ""} onChange={(e)=>setReview({...review,[b.id]:e.target.value})} />
+              {b.review && <p className="text-sm font-semibold">⭐ {b.rating}/5 “{b.review}”</p>}
+            </div>
             <div className="mt-5 rounded-2xl bg-[var(--surface2)] p-4">
               <h3 className="flex items-center gap-2 font-bold"><MessageCircle size={18} /> Monitored chat with {b.companionName}</h3>
               <p className="text-xs text-[var(--dim)]">No phone numbers, emails or WhatsApp — such messages are blocked and flagged to admin.</p>
@@ -459,7 +509,7 @@ function Bookings({ data, go, setNotice, onErr, refresh }: PageProps) {
 }
 
 function Partner({ data, setNotice, onErr, refresh }: PageProps) {
-  const [partnerId, setPartnerId] = useState<number>(data.companions[0]?.id ?? 0);
+  const [partnerId, setPartnerId] = useState<number>(data.me?.companionId || data.companions[0]?.id || 0);
   const [proof, setProof] = useState<Record<number, string>>({});
   const [photo, setPhoto] = useState<Record<number, string>>({});
   const partner = data.companions.find((c) => c.id === partnerId) ?? data.companions[0];
@@ -484,6 +534,11 @@ function Partner({ data, setNotice, onErr, refresh }: PageProps) {
     <div className="py-8">
       <h1 className="font-display text-3xl font-extrabold md:text-4xl">Partner app</h1>
       <p className="mt-1 text-[var(--dim)]">Like a delivery-partner app, for companions: accept jobs, GPS check-in/out, photo proof, earnings and weekly payout.</p>
+      {(!data.me || (data.me.role !== "companion" && data.me.role !== "admin")) && <>
+        <p className="mt-3 rounded-2xl bg-[var(--surface2)] px-4 py-3 text-sm font-semibold">🔐 Companion login required to accept jobs and see earnings. One tap: Companion demo (Ananya).</p>
+        <AuthPanel me={data.me} refresh={refresh} setNotice={setNotice} go={() => {}} />
+      </>}
+      <NotificationsPanel data={data} refresh={refresh} />
       <div className="mt-5 max-w-md">
         <Field label="Partner login (demo — choose who you are)">
           <select aria-label="Partner login" className={inputCls} value={partner?.id ?? ""} onChange={(e) => setPartnerId(Number(e.target.value))}>
@@ -492,9 +547,25 @@ function Partner({ data, setNotice, onErr, refresh }: PageProps) {
         </Field>
       </div>
       <div className="mt-5 grid gap-4 sm:grid-cols-3">
-        <div className={card}><IndianRupee className="text-[var(--accent)]" /><p className="mt-2 text-2xl font-extrabold">{inr(released)}</p><p className="text-sm text-[var(--dim)]">Released earnings</p></div>
+        <div className={card}><IndianRupee className="text-[var(--accent)]" /><p className="mt-2 text-2xl font-extrabold">{inr(released)}</p><p className="text-sm text-[var(--dim)]">Released gross · you keep 80% = {inr(released*0.8)}</p></div>
         <div className={card}><Wallet className="text-[var(--accent)]" /><p className="mt-2 text-2xl font-extrabold">{inr(pending)}</p><p className="text-sm text-[var(--dim)]">Held in escrow, releases after proof</p></div>
         <div className={card}><CalendarCheck className="text-[var(--accent)]" /><p className="mt-2 text-2xl font-extrabold">Every Monday</p><p className="text-sm text-[var(--dim)]">Weekly payout to partner bank account (live after Razorpay/RazorpayX setup)</p></div>
+      </div>
+      {data.me?.role === "companion" && partner && (
+        <div className={`${card} mt-5 flex flex-wrap items-center justify-between gap-3`}>
+          <p className="font-bold">{partner.availableNow ? "🟢 You are Available now — families see you first in smart matching" : "⚪ You are unavailable"}</p>
+          <button type="button" className={btnPrimary} onClick={async()=>{try{await api.action("toggleAvailability",{});refresh();}catch(e){onErr(e);}}}>
+            {partner.availableNow ? "Go offline" : "Go available now"}</button>
+        </div>)}
+      <EarningsCalculator />
+      <ReferralCard me={data.me} kind="worker" />
+      <h2 className="font-display mt-8 text-2xl font-extrabold">Payout history</h2>
+      <div className="mt-3 grid gap-3">
+        {data.payouts.filter(p=>!partner || p.companionId===partner.id).map(p=>(
+          <div key={p.id} className={card}><p className="font-bold">{inr(p.net)} net · {p.status}</p>
+          <p className="text-sm text-[var(--dim)]">Gross {inr(p.gross)} − platform fee 20% {inr(p.commission)} · Booking #{p.bookingId} · {new Date(p.createdAt).toLocaleString("en-IN")}</p></div>))}
+        {data.payouts.filter(p=>!partner || p.companionId===partner.id).length===0 &&
+          <p className="font-semibold text-[var(--dim)]">No payouts yet — complete a visit, get payment released, and your Monday payout appears here.</p>}
       </div>
       <h2 className="font-display mt-8 text-2xl font-extrabold">Jobs for {partner?.name}</h2>
       <div className="mt-4 grid gap-4">
@@ -541,7 +612,7 @@ function Partner({ data, setNotice, onErr, refresh }: PageProps) {
 }
 
 function Join({ data, setNotice, onErr, refresh }: PageProps) {
-  const [form, setForm] = useState({ name: "", gender: "Female", city: "Kochi", languages: "", services: "Elder visit", pccState: "Kerala", aadhaarReady: false, pccReady: false, photoReady: false, referenceReady: false });
+  const [form, setForm] = useState({ referralCode: typeof window!=="undefined" ? (new URLSearchParams(window.location.search).get("ref")||"") : "", name: data.me?.name || "", gender: "Female", city: "Kochi", languages: "", services: "Elder visit", pccState: "Kerala", aadhaarReady: false, pccReady: false, photoReady: false, referenceReady: false });
   const apply = useMutation({
     mutationFn: () => api.createApplication(form),
     onSuccess: () => { refresh(); setNotice("Application submitted. Our team will verify Aadhaar, PCC, photo and references, then schedule your video interview. No PCC = no listing."); },
@@ -556,6 +627,10 @@ function Join({ data, setNotice, onErr, refresh }: PageProps) {
     <div className="py-8">
       <h1 className="font-display text-3xl font-extrabold md:text-4xl">Join as a Mitra partner</h1>
       <p className="mt-1 max-w-3xl text-[var(--dim)]">Earn by becoming family to someone who needs company and care. Verification is strict because families trust us with their parents: Aadhaar, police clearance certificate (PCC) from any state, photo, references and a video interview. <strong className="text-[var(--text)]">No PCC = no listing.</strong></p>
+      <EarningsCalculator />
+      <ReferralCard me={data.me} kind="worker" />
+      <InstallBanner compact />
+      <h2 className="font-display mt-8 text-2xl font-extrabold">Fast onboarding — 5 steps</h2>
       <ol className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {["1. Apply here", "2. Aadhaar verification", "3. PCC from your state", "4. Photo + references", "5. Video interview → listed"].map((s) => (
           <li key={s} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm font-bold"><UserCheck size={17} className="mb-1 text-[var(--accent)]" /><br />{s}</li>
@@ -609,6 +684,11 @@ function Admin({ data, setNotice, onErr, refresh }: PageProps) {
     <div className="py-8">
       <h1 className="font-display text-3xl font-extrabold md:text-4xl">Admin dashboard</h1>
       <p className="mt-1 text-[var(--dim)]">Companions, bookings, payments, chat monitoring and verification — one place.</p>
+      {data.me?.role !== "admin" && <>
+        <p className="mt-3 rounded-2xl bg-[var(--surface2)] px-4 py-3 text-sm font-semibold">🔐 Admin login required for verification, SOS resolve and analytics actions. One tap: Admin demo.</p>
+        <AuthPanel me={data.me} refresh={refresh} setNotice={setNotice} go={() => {}} />
+      </>}
+      <NotificationsPanel data={data} refresh={refresh} />
       <div className="mt-5 flex flex-wrap gap-2" role="tablist" aria-label="Admin sections">
         {tabs.map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id ?? "overview")}
@@ -639,6 +719,14 @@ function Admin({ data, setNotice, onErr, refresh }: PageProps) {
             </div>
           ))}
           {data.sos.length === 0 && <p className="font-semibold text-[var(--dim)]">No SOS alerts. Press the SOS button to test the flow.</p>}
+          <AdminAnalytics data={data} />
+          <h2 className="font-display text-2xl font-extrabold">Accounts & referrals</h2>
+          <div className="grid gap-3">
+            {data.users.map(u=>(<div key={u.id} className={card}><p className="font-bold">{u.name} · {u.role} {u.demo?"(demo)":""}</p>
+              <p className="text-sm text-[var(--dim)]">{u.email} {u.phone} · code {u.referralCode}{u.referredBy?` · referred by ${u.referredBy}`:""} · credit {inr(u.referralCredit||0)}</p></div>))}
+            {data.referrals.map(r=>(<div key={r.id} className={card}><p className="font-bold">🎁 {r.refereeName} joined via {r.code}</p>
+              <p className="text-sm text-[var(--dim)]">Referrer {r.referrerName} ({r.referrerRole}) · reward {inr(r.reward)} · {r.status}</p></div>))}
+          </div>
           <div className={`${card} text-sm font-semibold`}>
             Go-live keys still needed: Razorpay (payments/escrow), Aadhaar + PCC verification APIs, domain meetmymitra.com. Until then payments and verification run in clearly-labelled demo/manual mode.
           </div>
